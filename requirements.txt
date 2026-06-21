@@ -1,0 +1,11 @@
+# For local development / testing outside Databricks and Airflow's Docker container.
+# On Databricks clusters, PySpark, Delta, and the Postgres JDBC driver are
+# already available -- this file is for local syntax-checking / IDE support.
+
+pyspark>=3.5.0
+delta-spark>=3.1.0
+psycopg2-binary>=2.9.6
+
+# Airflow itself runs via Docker (see docker-compose.yml) and should NOT be
+# pip-installed locally alongside these -- Airflow has strict, often
+# conflicting dependency pins. Use the Docker container for all Airflow work.

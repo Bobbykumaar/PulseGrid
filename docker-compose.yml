@@ -1,0 +1,102 @@
+# docker-compose.yml
+#
+# Lightweight local development stack for PulseGrid orchestration.
+#
+# Spins up:
+#   - PostgreSQL  : (a) Airflow's metadata DB, (b) the PulseGrid serving-layer DB
+#                   We use TWO separate Postgres databases inside one container
+#                   to keep this lightweight — see init script below.
+#   - Airflow webserver + scheduler (LocalExecutor — fine for a learning project;
+#     swap to CeleryExecutor only if you need multi-worker parallelism)
+#
+# This does NOT include Kafka or Databricks — those are external/cloud services
+# configured separately (see config/kafka_connection_setup.md and
+# config/databricks_connection_setup.md).
+#
+# Usage:
+#   docker compose up -d
+#   open http://localhost:8080  (user: admin / pass: admin — set on first init)
+
+version: "3.8"
+
+x-airflow-common: &airflow-common
+  image: apache/airflow:2.9.1-python3.11
+  environment: &airflow-common-env
+    AIRFLOW__CORE__EXECUTOR: LocalExecutor
+    AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres:5432/airflow
+    AIRFLOW__CORE__FERNET_KEY: ""
+    AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+    AIRFLOW__API__AUTH_BACKENDS: "airflow.api.auth.backend.basic_auth"
+    # Databricks connection details are injected via Airflow Connections (UI or CLI),
+    # NOT via environment variables here — see config/databricks_connection_setup.md
+    _PIP_ADDITIONAL_REQUIREMENTS: "apache-airflow-providers-databricks==6.8.0"
+  volumes:
+    - ./airflow/dags:/opt/airflow/dags
+    - ./airflow/logs:/opt/airflow/logs
+    - ./airflow/plugins:/opt/airflow/plugins
+  depends_on:
+    postgres:
+      condition: service_healthy
+
+services:
+
+  # ── Shared Postgres: Airflow metadata DB + PulseGrid serving DB ────────────
+  postgres:
+    image: postgres:15
+    container_name: pulsegrid_postgres
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./docker/init-pulsegrid-db.sql:/docker-entrypoint-initdb.d/init-pulsegrid-db.sql
+    ports:
+      - "5432:5432"   # exposed so 05_rdbms_export.py (running on Databricks) can reach it
+                       # NOTE: for a real cloud Databricks cluster to reach this LOCAL
+                       # Postgres, you need a tunnel (ngrok) or to host Postgres on a
+                       # reachable cloud instance instead. See config/postgres_setup.md.
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "airflow"]
+      interval: 5s
+      retries: 5
+
+  airflow-init:
+    <<: *airflow-common
+    container_name: pulsegrid_airflow_init
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        airflow db migrate
+        airflow users create \
+          --username admin \
+          --password admin \
+          --firstname Admin \
+          --lastname User \
+          --role Admin \
+          --email admin@example.com
+
+  airflow-webserver:
+    <<: *airflow-common
+    container_name: pulsegrid_airflow_webserver
+    command: webserver
+    ports:
+      - "8080:8080"
+    depends_on:
+      - airflow-init
+    healthcheck:
+      test: ["CMD", "curl", "--fail", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+
+  airflow-scheduler:
+    <<: *airflow-common
+    container_name: pulsegrid_airflow_scheduler
+    command: scheduler
+    depends_on:
+      - airflow-init
+
+volumes:
+  postgres_data:
